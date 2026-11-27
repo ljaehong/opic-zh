@@ -478,6 +478,56 @@ function overallHtml(){
   ${L(o.improve).length?`<h3>등급을 올리려면</h3><ul>${L(o.improve).map(x=>`<li>${esc(x)}</li>`).join('')}</ul>`:''}
   ${o.plan?`<h3>다음 연습 계획</h3><p>${esc(o.plan)}</p>`:''}`;
 }
+/* ZIP (stored, no compression: the audio is already compressed) */
+const CRCT=(()=>{const t=new Uint32Array(256);for(let n=0;n<256;n++){let c=n;for(let k=0;k<8;k++)c=c&1?0xEDB88320^(c>>>1):c>>>1;t[n]=c>>>0}return t})();
+const crc32=u=>{let c=0xFFFFFFFF;for(let i=0;i<u.length;i++)c=CRCT[(c^u[i])&255]^(c>>>8);return (c^0xFFFFFFFF)>>>0};
+function makeZip(files){
+  const enc=new TextEncoder(),parts=[],cen=[];let off=0;
+  const d=new Date(),dt=((d.getFullYear()-1980)<<9)|((d.getMonth()+1)<<5)|d.getDate(),tm=(d.getHours()<<11)|(d.getMinutes()<<5)|(d.getSeconds()>>1);
+  for(const f of files){
+    const nm=enc.encode(f.name),crc=crc32(f.data),sz=f.data.length;
+    const h=new DataView(new ArrayBuffer(30));
+    [[0,0x04034b50,4],[4,20],[6,0x0800],[8,0],[10,tm],[12,dt],[14,crc,4],[18,sz,4],[22,sz,4],[26,nm.length],[28,0]].forEach(([o,v,n])=>n===4?h.setUint32(o,v,true):h.setUint16(o,v,true));
+    parts.push(h,nm,f.data);
+    const c=new DataView(new ArrayBuffer(46));
+    [[0,0x02014b50,4],[4,20],[6,20],[8,0x0800],[10,0],[12,tm],[14,dt],[16,crc,4],[20,sz,4],[24,sz,4],[28,nm.length],[30,0],[32,0],[34,0],[36,0],[38,0,4],[42,off,4]].forEach(([o,v,n])=>n===4?c.setUint32(o,v,true):c.setUint16(o,v,true));
+    cen.push(c,nm);off+=30+nm.length+sz;
+  }
+  const cs=cen.reduce((a,x)=>a+x.byteLength,0),e=new DataView(new ArrayBuffer(22));
+  e.setUint32(0,0x06054b50,true);e.setUint16(8,files.length,true);e.setUint16(10,files.length,true);e.setUint32(12,cs,true);e.setUint32(16,off,true);
+  return new Blob([...parts,...cen,e],{type:'application/zip'});
+}
+const pad2=n=>String(n).padStart(2,'0');
+let zipFile=null,zipKey='';
+async function buildZip(){
+  const n=S.qs.length,keys=S.qs.map((q,k)=>blobs[k]?blobs[k].size:0).join(',')+'|'+S.ans.join('|');
+  if(zipFile&&zipKey===keys){zipUi();return}
+  zipFile=null;zipUi();
+  const d=new Date(),stamp=`${d.getFullYear()}${pad2(d.getMonth()+1)}${pad2(d.getDate())}-${pad2(d.getHours())}${pad2(d.getMinutes())}`;
+  const lines=['오픽 중국어 모의고사 답변 피드백 요청',
+    `응시: ${d.getFullYear()}-${pad2(d.getMonth()+1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())} · 자가평가 ${S.level}단계${S.adj?` → 7번 뒤 ${S.lv2}단계로 재조정`:''} · ${S.mode==='real'?'실전':'연습'} 모드`,
+    '',
+    'Claude에게: 이 ZIP 안의 Q01~Q'+pad2(n)+' 녹음은 아래 문제에 대한 제 중국어 답변이에요. 각 녹음을 받아 적고, 문항별로 잘한 점, 고칠 문장(원문 → 수정), 모범 답안을 알려 주세요. 마지막에 예상 OPIc 등급과 다음 등급으로 올라가기 위한 연습 방법을 알려 주세요.',''];
+  const files=[];
+  for(let k=0;k<n;k++){
+    const q=S.qs[k],b=blobs[k],fn=b?`Q${pad2(k+1)}.${extOf(b.type)}`:'';
+    lines.push(`Q${pad2(k+1)} [${TYPES[q.type]}] 주제: ${q.topic} · 답변 시간 ${fmt(S.times[k]||0)} · 녹음: ${fn||'없음'}`,q.zh,q.ko);
+    const a=(S.ans[k]||'').trim();if(a)lines.push('메모: '+a);
+    lines.push('');
+    if(b){try{files.push({name:fn,data:new Uint8Array(await b.arrayBuffer())})}catch(e){}}
+  }
+  files.unshift({name:'questions.txt',data:new TextEncoder().encode('﻿'+lines.join('\n'))});
+  zipFile=new File([makeZip(files)],`opic-zh-${stamp}.zip`,{type:'application/zip'});zipKey=keys;
+  zipUi(files.length-1);
+}
+function canShareZip(){try{return !!(zipFile&&navigator.canShare&&navigator.canShare({files:[zipFile]}))}catch(e){return false}}
+function zipUi(nrec){
+  const sh=$('#zipShare'),sv=$('#zipSave'),m=$('#zipMsg');if(!m)return;
+  if(!zipFile){m.textContent='ZIP 파일을 만드는 중…';if(sh)sh.disabled=true;if(sv)sv.disabled=true;return}
+  if(sv)sv.disabled=false;
+  const share=canShareZip();if(sh){sh.disabled=!share;sh.style.display=share?'':'none'}
+  m.textContent=`${zipFile.name} · ${(zipFile.size/1048576).toFixed(1)}MB${nrec!==undefined?` · 녹음 ${nrec}개`:''}. `+(share?'공유하기에서 Claude 앱을 고르면 바로 보낼 수 있어요.':'ZIP 저장 후 Claude 대화창에 파일을 올려 주세요.');
+}
 function vResult(){
   const n=S.qs.length,answered=S.ans.slice(0,n).filter(a=>a&&a.trim()).length;
   const total=S.times.reduce((a,b)=>a+(b||0),0);
@@ -485,9 +535,9 @@ function vResult(){
   <p class="hint">${n}문항 · 걸린 시간 ${fmt(total)} · 답변 메모 ${answered}개 · 시작 난이도 ${S.level}단계${S.adj?` → 재조정 ${S.lv2}단계`:''}</p>
   <section class="booth">
     <b>Claude에게 피드백 받기</b>
-    <p style="margin:0">녹음 파일을 내려받아 Claude 대화창에 올리고, 아래 버튼으로 복사한 문제 목록을 함께 보내 주세요. Claude가 녹음을 받아 적어서 문항별로 고칠 점과 예상 등급을 알려 줘요.</p>
-    <div class="row"><button class="btn sm" id="copyAsk">문제 목록과 요청 문장 복사</button></div>
-    <p class="note">녹음 ${Object.keys(blobs).filter(k=>k<n).length}개 · 녹음은 이 브라우저에만 저장되고 어디에도 올라가지 않아요.</p>
+    <p style="margin:0">문제, 답변 시간, 메모, 녹음을 ZIP 파일 하나로 묶었어요. 이 파일을 Claude 대화창에 올리고 "피드백해 줘"라고 보내면 돼요. 요청 문장도 파일 안에 들어 있어요.</p>
+    <div class="row"><button class="btn" id="zipShare" disabled>공유하기</button><button class="btn ghost sm" id="zipSave" disabled>ZIP 저장</button></div>
+    <p class="note" id="zipMsg">ZIP 파일을 만드는 중…</p>
   </section>
   ${S.qs.map((q,k)=>{const a=(S.ans[k]||'').trim();return `<article class="res">
     <div class="row sb"><span class="chip">Q${k+1} · ${esc(TYPES[q.type])}</span><span class="note">${esc(q.topic)} · ${fmt(S.times[k]||0)}</span></div>
@@ -508,6 +558,7 @@ function render(keep){
   $('#app').innerHTML=S.view==='survey'?vSurvey():S.view==='level'?vLevel():S.view==='test'?vTest():S.view==='adjust'?vAdjust():vResult();
   if(keep)window.scrollTo(0,y);else window.scrollTo(0,0);
   tick();
+  if(S.view==='result')buildZip().catch(()=>{const m=$('#zipMsg');if(m)m.textContent='ZIP 파일을 만들지 못했어요. 녹음은 아래에서 하나씩 내려받을 수 있어요.'});
 }
 function micUi(){const b=$('#micL');if(b)b.textContent=listening?'받아쓰기 멈추기':'말로 받아쓰기'}
 
@@ -627,6 +678,8 @@ document.addEventListener('click',e=>{
     S.lv2=Math.min(6,Math.max(1,S.level+v));S.adj=true;S.qs=S.qs.slice(0,7).concat(build815(S.lv2));S.i=7;S.view='test';qStart=Date.now();save();render();play();
   }
   else if(id==='overallBtn'){overall()}
+  else if(id==='zipSave'&&zipFile){const u=URL.createObjectURL(zipFile),a=document.createElement('a');a.href=u;a.download=zipFile.name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),60000);$('#zipMsg').textContent='저장했어요. iPhone은 파일 앱 › 다운로드 폴더에 있어요. Claude 대화창의 + 버튼으로 이 파일을 올려 주세요.'}
+  else if(id==='zipShare'&&zipFile){navigator.share({files:[zipFile],title:'오픽 중국어 모의고사 답변'}).catch(e=>{if(e&&e.name!=='AbortError'){const m=$('#zipMsg');if(m)m.textContent='공유하지 못했어요. ZIP 저장을 눌러 주세요.'}})}
   else if(id==='copy'){copyAll(b)}
   else if(id==='copyAsk'){const txt='오픽 중국어 모의고사 답변 녹음이에요. 녹음 파일 이름의 Q번호가 아래 문제 번호예요. 각 녹음을 받아 적고, 문항별로 잘한 점, 고칠 문장, 모범 답안을 알려 주세요. 마지막에 예상 OPIc 등급과 등급을 올리는 방법도 알려 주세요. 자가평가 '+S.level+'단계로 응시했어요.\n\n'+S.qs.map((q,k)=>`Q${k+1} (${TYPES[q.type]}) ${q.zh}`).join('\n');const done=()=>{b.textContent='복사했어요';setTimeout(()=>{b.textContent='문제 목록과 요청 문장 복사'},1600)};try{navigator.clipboard.writeText(txt).then(done,()=>fallbackCopy(txt,done))}catch(e){fallbackCopy(txt,done)}}
   else if(b.dataset.fb!==undefined){feedback(+b.dataset.fb)}
